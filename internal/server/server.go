@@ -546,10 +546,33 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "attestation query is too large")
 		return
 	}
-	nonceRaw, nonceParam, err := decodeNonce(r.URL.Query())
+	query := r.URL.Query()
+	nonceRaw, nonceParam, err := decodeNonce(query)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	requestedModel := s.cfg.ModelID
+	if modelParams, ok := query["model"]; ok && len(modelParams) > 0 {
+		if len(modelParams) != 1 || modelParams[0] == "" {
+			writeError(w, http.StatusBadRequest, "invalid model parameter")
+			return
+		}
+		candidate := modelParams[0]
+		allowed := candidate == s.cfg.ModelID
+		if !allowed {
+			for _, m := range s.cfg.AttestedModels {
+				if m == candidate {
+					allowed = true
+					break
+				}
+			}
+		}
+		if !allowed {
+			writeError(w, http.StatusBadRequest, "model is not attested on this endpoint")
+			return
+		}
+		requestedModel = candidate
 	}
 	if !s.attestationRate.allow() {
 		w.Header().Set("Retry-After", "2")
@@ -599,16 +622,26 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 
 	now := s.now().UTC().Truncate(time.Second)
 	expires := now.Add(receiptTTL)
-	workload := attestation.Workload{
+	// State digest always tracks the primary enclave workload so per-request
+	// receipts minted by UsageTap match /attestation across every attested model.
+	primaryWorkload := attestation.Workload{
 		PolicyID:      s.cfg.PolicyID,
 		ModelID:       s.cfg.ModelID,
 		ProxyVersion:  buildinfo.Version,
 		ComposeDigest: s.cfg.ComposeDigest,
 		ModelDigest:   s.cfg.ModelDigest,
 	}
+	workload := attestation.Workload{
+		PolicyID:       s.cfg.PolicyID,
+		ModelID:        requestedModel,
+		AttestedModels: s.cfg.AttestedModels,
+		ProxyVersion:   buildinfo.Version,
+		ComposeDigest:  s.cfg.ComposeDigest,
+		ModelDigest:    s.cfg.ModelDigest,
+	}
 	gpu := s.gpuSnapshot()
 	tlsSPKI := attestation.SPKIHash(leaf)
-	stateDigest, err := attestation.AttestationStateDigest(workload, s.cfg.RuntimeDigest, tlsSPKI, s.signer.KeyID(), s.ehbpPublicKeySHA256(), gpu)
+	stateDigest, err := attestation.AttestationStateDigest(primaryWorkload, s.cfg.RuntimeDigest, tlsSPKI, s.signer.KeyID(), s.ehbpPublicKeySHA256(), gpu)
 	if err != nil {
 		s.logger.Error("attestation state digest failed", "error", err.Error())
 		writeError(w, http.StatusInternalServerError, "attestation state unavailable")
@@ -646,8 +679,15 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		"iat":             now.Unix(),
 		"exp":             expires.Unix(),
 		"evidence_sha256": digest,
-		"model_id":        s.cfg.ModelID,
+		"model_id":        requestedModel,
 		"endpoint":        s.cfg.Endpoint,
+	}
+	if len(s.cfg.AttestedModels) > 0 {
+		attested := make([]any, len(s.cfg.AttestedModels))
+		for i, m := range s.cfg.AttestedModels {
+			attested[i] = m
+		}
+		claims["attested_models"] = attested
 	}
 	// Empty digests are omitted rather than sent as "" so a client pinning a
 	// digest fails closed against an unconfigured proxy.
