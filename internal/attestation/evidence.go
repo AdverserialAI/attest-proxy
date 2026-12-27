@@ -13,11 +13,12 @@ import (
 
 // Workload identifies the measured workload running inside the CVM.
 type Workload struct {
-	PolicyID      string
-	ModelID       string
-	ProxyVersion  string
-	ComposeDigest string // sha256 of the dstack compose configuration
-	ModelDigest   string // sha256 of the model artifact
+	PolicyID       string
+	ModelID        string
+	AttestedModels []string
+	ProxyVersion   string
+	ComposeDigest  string // sha256 of the dstack compose configuration
+	ModelDigest    string // sha256 of the model artifact
 }
 
 // EvidenceInput carries everything needed to build one evidence object.
@@ -96,6 +97,13 @@ func BuildEvidence(in EvidenceInput) map[string]any {
 		"proxy_version":  in.Workload.ProxyVersion,
 		"compose_digest": in.Workload.ComposeDigest,
 		"model_digest":   in.Workload.ModelDigest,
+	}
+	if len(in.Workload.AttestedModels) > 0 {
+		models := make([]any, len(in.Workload.AttestedModels))
+		for i, m := range in.Workload.AttestedModels {
+			models[i] = m
+		}
+		workload["attested_models"] = models
 	}
 	ev := map[string]any{
 		"version":                  1,
